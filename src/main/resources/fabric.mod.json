@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "id": "kingdoms_ai_bridge",
+  "version": "${version}",
+  "name": "Kingdoms AI Bridge",
+  "description": "Add-on for Unstable Kingdoms: individual AI personalities, memories, witness-based awareness and squad missions for its NPCs/bots. Requires Unstable Kingdoms and VexBot; contains neither.",
+  "authors": ["Kingdoms AI Bridge contributors"],
+  "license": "MIT",
+  "environment": "*",
+  "entrypoints": { "main": ["dev.kingdomsai.bridge.KingdomsAiBridge"]${entrypoints_extra} },
+  "suggests": { "modmenu": "*" },
+  "depends": {
+    "fabricloader": ">=${loader}",
+    "minecraft": "~${minecraft}",
+    "java": ">=21",
+    "fabric-api": "*",
+    "unstablekingdoms": "${uk}",
+    "vexbot": ">=${vexbot}"
+  }
+}

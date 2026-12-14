@@ -1,0 +1,87 @@
+plugins {
+    id 'fabric-loom' version "${loom_version}"
+    id 'maven-publish'
+}
+
+version = project.mod_version
+group = project.maven_group
+base { archivesName = project.archives_base_name }
+
+// In-game config screen (Mods > Kingdoms AI Bridge > Config). It is ALWAYS built (-PskipConfigScreen is only the workflow's last-resort
+// retry). Compile-time source of the Mod Menu API, in order: (1) the real artifact when CI resolved modmenu_version (development
+// dependency, optional at runtime); (2) otherwise a hand-written API stand-in in src/modmenuStub that is EXCLUDED from the JAR.
+def modMenuVersion = (project.findProperty('modmenu_version') ?: '').toString().trim()
+def withConfigScreen = !project.hasProperty('skipConfigScreen')
+def useRealModMenu = withConfigScreen && !modMenuVersion.isEmpty()
+def useModMenuStub = withConfigScreen && !useRealModMenu
+
+repositories {
+    maven { url = 'https://maven.fabricmc.net/' }
+    maven { url = 'https://maven.terraformersmc.com/releases/' }
+    mavenCentral()
+}
+
+// Fail early and readably if anyone introduces a floating/placeholder version.
+tasks.register('checkPinnedVersions') {
+    doLast {
+        def bad = []
+        ['gradle_version','loom_version','minecraft_version','yarn_mappings',
+         'loader_version','fabric_version','mod_version'].each { k ->
+            def v = project.findProperty(k)?.toString()
+            if (v == null || v.isEmpty() || v.contains('+') && !k.equals('fabric_version') && !k.equals('yarn_mappings')
+                    || v.toLowerCase().matches('.*(latest|todo|placeholder|changeme|snapshot|\\*).*')) {
+                bad << "${k}=${v}"
+            }
+        }
+        if (bad) throw new GradleException("Unpinned or placeholder versions in gradle.properties: ${bad}")
+    }
+}
+tasks.named('compileJava') { dependsOn 'checkPinnedVersions' }
+
+dependencies {
+    minecraft "com.mojang:minecraft:${project.minecraft_version}"
+    mappings "net.fabricmc:yarn:${project.yarn_mappings}:v2"
+    modImplementation "net.fabricmc:fabric-loader:${project.loader_version}"
+    modImplementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_version}"
+
+    if (useRealModMenu) modCompileOnly "com.terraformersmc:modmenu:${modMenuVersion}"
+
+    // Intentionally NO compile dependency on Unstable Kingdoms or VexBot.
+    // Both are reached via guarded reflection (see integration/*), so the
+    // build needs no local JARs and nothing third-party is bundled.
+}
+
+sourceSets {
+    main {
+        java {
+            if (!withConfigScreen) exclude 'dev/kingdomsai/bridge/client/**'
+            if (useModMenuStub) srcDir 'src/modmenuStub/java'
+        }
+    }
+}
+
+processResources {
+    inputs.property 'version', project.version
+    filesMatching('fabric.mod.json') {
+        expand 'version': project.version,
+                'loader': project.loader_min_version,
+                'entrypoints_extra': withConfigScreen ? ', "modmenu": ["dev.kingdomsai.bridge.client.KaiModMenu"]' : '',
+                'minecraft': project.minecraft_version,
+                'uk': project.unstablekingdoms_version,
+                'vexbot': project.vexbot_min_version
+    }
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.release = 21
+    options.encoding = 'UTF-8'
+}
+java {
+    sourceCompatibility = JavaVersion.VERSION_21
+    targetCompatibility = JavaVersion.VERSION_21
+    withSourcesJar()
+}
+jar {
+    if (useModMenuStub) exclude 'com/terraformersmc/**'   // never ship the stand-in: the real Mod Menu provides these classes at runtime
+}
+jar { from('LICENSE') { rename { "${it}_${project.archives_base_name}" } } }

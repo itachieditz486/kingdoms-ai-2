@@ -1,0 +1,508 @@
+//// FILE: stubs/com/google/gson/Gson.java
+package com.google.gson;
+import java.lang.reflect.*;
+import java.util.*;
+/** Test stand-in: serialises/deserialises public non-static fields (Model, config). Not the real Gson. */
+public final class Gson {
+    static String quote(String s) { StringBuilder sb = new StringBuilder("\"");
+        for (char c : s.toCharArray()) { switch (c) { case '"' -> sb.append("\\\""); case '\\' -> sb.append("\\\\"); case '\n' -> sb.append("\\n"); case '\r' -> sb.append("\\r"); case '\t' -> sb.append("\\t");
+            default -> { if (c < 32) sb.append(String.format("\\u%04x", (int) c)); else sb.append(c); } } }
+        return sb.append('"').toString(); }
+
+    public String toJson(Object o) { StringBuilder sb = new StringBuilder(); ser(o, sb); return sb.toString(); }
+    private void ser(Object o, StringBuilder sb) {
+        if (o == null) { sb.append("null"); return; }
+        if (o instanceof JsonElement je) { sb.append(je); return; }
+        if (o instanceof String s) { sb.append(quote(s)); return; }
+        if (o instanceof Number || o instanceof Boolean) { sb.append(o); return; }
+        if (o instanceof Map<?, ?> m) { sb.append('{'); boolean f = true; for (var e : m.entrySet()) { if (!f) sb.append(','); f = false; sb.append(quote(String.valueOf(e.getKey()))).append(':'); ser(e.getValue(), sb); } sb.append('}'); return; }
+        if (o instanceof Iterable<?> it) { sb.append('['); boolean f = true; for (Object x : it) { if (!f) sb.append(','); f = false; ser(x, sb); } sb.append(']'); return; }
+        sb.append('{'); boolean f = true;
+        for (Field fl : o.getClass().getFields()) { if (Modifier.isStatic(fl.getModifiers())) continue;
+            try { Object v = fl.get(o); if (v == null) continue; if (!f) sb.append(','); f = false; sb.append(quote(fl.getName())).append(':'); ser(v, sb); } catch (IllegalAccessException e) { throw new RuntimeException(e); } }
+        sb.append('}');
+    }
+
+    public <T> T fromJson(String json, Class<T> c) { return c.cast(de(JsonParser.parseString(json), c, c)); }
+
+    private Object de(JsonElement e, Class<?> c, Type t) {
+        if (e instanceof JsonPrimitive p) {
+            String v = p.value.toString();
+            if (c == String.class) return v;
+            if (c == int.class || c == Integer.class) return (int) Double.parseDouble(v);
+            if (c == long.class || c == Long.class) return (long) Double.parseDouble(v);
+            if (c == float.class || c == Float.class) return Float.parseFloat(v);
+            if (c == double.class || c == Double.class) return Double.parseDouble(v);
+            if (c == boolean.class || c == Boolean.class) return Boolean.parseBoolean(v);
+            throw new IllegalStateException("cannot map primitive to " + c);
+        }
+        try {
+            if (e instanceof JsonArray a) {
+                List<Object> l = new ArrayList<>(); Type et = t instanceof ParameterizedType pt ? pt.getActualTypeArguments()[0] : Object.class;
+                for (int i = 0; i < a.size(); i++) l.add(de(a.get(i), raw(et), et)); return l;
+            }
+            JsonObject o = (JsonObject) e;
+            if (Map.class.isAssignableFrom(c)) {
+                Map<String, Object> m = new LinkedHashMap<>(); Type vt = t instanceof ParameterizedType pt ? pt.getActualTypeArguments()[1] : Object.class;
+                for (var en : o.m.entrySet()) m.put(en.getKey(), de(en.getValue(), raw(vt), vt)); return m;
+            }
+            Object inst = c.getDeclaredConstructor().newInstance();
+            for (var en : o.m.entrySet()) { try { Field f = c.getField(en.getKey()); f.set(inst, de(en.getValue(), f.getType(), f.getGenericType())); } catch (NoSuchFieldException ignored) {} }
+            return inst;
+        } catch (ReflectiveOperationException ex) { throw new IllegalStateException(ex); }
+    }
+    private static Class<?> raw(Type t) { return t instanceof Class<?> c ? c : (Class<?>) ((ParameterizedType) t).getRawType(); }
+}
+//// FILE: stubs/com/google/gson/GsonBuilder.java
+package com.google.gson;
+public final class GsonBuilder { public GsonBuilder setPrettyPrinting() { return this; } public Gson create() { return new Gson(); } }
+//// FILE: stubs/com/google/gson/JsonArray.java
+package com.google.gson;
+import java.util.*;
+public final class JsonArray extends JsonElement {
+    final List<JsonElement> l = new ArrayList<>();
+    public void add(JsonElement e) { l.add(e); }
+    public int size() { return l.size(); }
+    public JsonElement get(int i) { return l.get(i); }
+    @Override public String toString() { StringBuilder sb = new StringBuilder("["); for (int i = 0; i < l.size(); i++) sb.append(i > 0 ? "," : "").append(l.get(i)); return sb.append("]").toString(); }
+}
+//// FILE: stubs/com/google/gson/JsonElement.java
+package com.google.gson;
+public abstract class JsonElement {
+    public boolean isJsonArray() { return this instanceof JsonArray; }
+    public boolean isJsonObject() { return this instanceof JsonObject; }
+    public boolean isJsonPrimitive() { return this instanceof JsonPrimitive; }
+    public JsonArray getAsJsonArray() { if (this instanceof JsonArray a) return a; throw new IllegalStateException("not array"); }
+    public JsonObject getAsJsonObject() { if (this instanceof JsonObject o) return o; throw new IllegalStateException("not object"); }
+    public String getAsString() { if (this instanceof JsonPrimitive p) return p.value.toString(); throw new IllegalStateException("not primitive"); }
+}
+//// FILE: stubs/com/google/gson/JsonObject.java
+package com.google.gson;
+import java.util.*;
+public final class JsonObject extends JsonElement {
+    final Map<String, JsonElement> m = new LinkedHashMap<>();
+    public void addProperty(String k, String v) { m.put(k, new JsonPrimitive(v)); }
+    public void addProperty(String k, Number v) { m.put(k, new JsonPrimitive(v)); }
+    public void addProperty(String k, Boolean v) { m.put(k, new JsonPrimitive(v)); }
+    public void add(String k, JsonElement e) { m.put(k, e); }
+    public JsonElement get(String k) { return m.get(k); }
+    public JsonArray getAsJsonArray(String k) { return m.get(k).getAsJsonArray(); }
+    public JsonObject getAsJsonObject(String k) { return m.get(k).getAsJsonObject(); }
+    @Override public String toString() { StringBuilder sb = new StringBuilder("{"); boolean f = true;
+        for (var e : m.entrySet()) { if (!f) sb.append(","); f = false; sb.append(Gson.quote(e.getKey())).append(":").append(e.getValue()); } return sb.append("}").toString(); }
+}
+//// FILE: stubs/com/google/gson/JsonParser.java
+package com.google.gson;
+import java.util.*;
+public final class JsonParser {
+    private final String s; private int i;
+    private JsonParser(String s) { this.s = s; }
+    public static JsonElement parseString(String s) { JsonParser p = new JsonParser(s); p.ws(); JsonElement e = p.val(); p.ws(); if (p.i != s.length()) throw new IllegalStateException("trailing"); return e; }
+    private void ws() { while (i < s.length() && Character.isWhitespace(s.charAt(i))) i++; }
+    private JsonElement val() {
+        ws(); if (i >= s.length()) throw new IllegalStateException("eof");
+        char c = s.charAt(i);
+        if (c == '{') { i++; JsonObject o = new JsonObject(); ws(); if (s.charAt(i) == '}') { i++; return o; }
+            while (true) { ws(); String k = str(); ws(); expect(':'); o.add(k, val()); ws(); if (s.charAt(i) == ',') { i++; continue; } expect('}'); return o; } }
+        if (c == '[') { i++; JsonArray a = new JsonArray(); ws(); if (s.charAt(i) == ']') { i++; return a; }
+            while (true) { a.add(val()); ws(); if (s.charAt(i) == ',') { i++; continue; } expect(']'); return a; } }
+        if (c == '"') return new JsonPrimitive(str());
+        int st = i; while (i < s.length() && ",}] \n\r\t".indexOf(s.charAt(i)) < 0) i++;
+        String t = s.substring(st, i);
+        if (t.equals("true") || t.equals("false")) return new JsonPrimitive(Boolean.valueOf(t));
+        if (t.equals("null")) return new JsonPrimitive("null");
+        try { return new JsonPrimitive(t.contains(".") || t.contains("e") || t.contains("E") ? (Number) Double.valueOf(t) : (Number) Long.valueOf(t)); }
+        catch (NumberFormatException e) { throw new IllegalStateException("bad token " + t); }
+    }
+    private void expect(char c) { if (s.charAt(i) != c) throw new IllegalStateException("expected " + c); i++; }
+    private String str() { expect('"'); StringBuilder sb = new StringBuilder();
+        while (s.charAt(i) != '"') { char c = s.charAt(i++); if (c == '\\') { char n = s.charAt(i++);
+            switch (n) { case 'n' -> sb.append('\n'); case 't' -> sb.append('\t'); case 'r' -> sb.append('\r'); case 'u' -> { sb.append((char) Integer.parseInt(s.substring(i, i + 4), 16)); i += 4; } default -> sb.append(n); } }
+            else sb.append(c); }
+        i++; return sb.toString(); }
+}
+//// FILE: stubs/com/google/gson/JsonPrimitive.java
+package com.google.gson;
+public final class JsonPrimitive extends JsonElement {
+    final Object value;
+    public JsonPrimitive(Object v) { value = v; }
+    @Override public String toString() { return value instanceof String s ? Gson.quote(s) : String.valueOf(value); }
+}
+//// FILE: stubs/com/mojang/brigadier/Command.java
+package com.mojang.brigadier;
+import com.mojang.brigadier.context.CommandContext;
+public interface Command<S> { int run(CommandContext<S> c) throws Exception; }
+//// FILE: stubs/com/mojang/brigadier/CommandDispatcher.java
+package com.mojang.brigadier;
+import com.mojang.brigadier.builder.LiteralArgumentBuilder;
+import java.util.*;
+public class CommandDispatcher<S> { public final List<LiteralArgumentBuilder<S>> roots = new ArrayList<>(); public void register(LiteralArgumentBuilder<S> l) { roots.add(l); } }
+//// FILE: stubs/com/mojang/brigadier/arguments/ArgumentType.java
+package com.mojang.brigadier.arguments;
+public interface ArgumentType<T> {}
+//// FILE: stubs/com/mojang/brigadier/arguments/StringArgumentType.java
+package com.mojang.brigadier.arguments;
+import com.mojang.brigadier.context.CommandContext;
+public final class StringArgumentType implements ArgumentType<String> {
+    public static StringArgumentType string() { return new StringArgumentType(); } public static StringArgumentType word() { return new StringArgumentType(); } public static StringArgumentType greedyString() { return new StringArgumentType(); }
+    public static String getString(CommandContext<?> c, String n) { return (String) c.args.get(n); }
+}
+//// FILE: stubs/com/mojang/brigadier/builder/ArgumentBuilder.java
+package com.mojang.brigadier.builder;
+import com.mojang.brigadier.Command;
+import java.util.*;
+public abstract class ArgumentBuilder<S, T extends ArgumentBuilder<S, T>> {
+    public final String name; public final List<ArgumentBuilder<S, ?>> kids = new ArrayList<>(); public Command<S> exec;
+    protected ArgumentBuilder(String n) { name = n; }
+    @SuppressWarnings("unchecked") public T then(ArgumentBuilder<S, ?> a) { kids.add(a); return (T) this; }
+    @SuppressWarnings("unchecked") public T executes(Command<S> c) { exec = c; return (T) this; }
+}
+//// FILE: stubs/com/mojang/brigadier/builder/LiteralArgumentBuilder.java
+package com.mojang.brigadier.builder;
+public class LiteralArgumentBuilder<S> extends ArgumentBuilder<S, LiteralArgumentBuilder<S>> { public LiteralArgumentBuilder(String n) { super(n); } }
+//// FILE: stubs/com/mojang/brigadier/builder/RequiredArgumentBuilder.java
+package com.mojang.brigadier.builder;
+import com.mojang.brigadier.arguments.ArgumentType;
+public class RequiredArgumentBuilder<S, T> extends ArgumentBuilder<S, RequiredArgumentBuilder<S, T>> { public final ArgumentType<T> type; public RequiredArgumentBuilder(String n, ArgumentType<T> t) { super(n); type = t; } }
+//// FILE: stubs/com/mojang/brigadier/context/CommandContext.java
+package com.mojang.brigadier.context;
+import java.util.*;
+public class CommandContext<S> { public final S source; public final Map<String, Object> args = new HashMap<>(); public CommandContext(S s) { source = s; } public S getSource() { return source; } }
+//// FILE: stubs/net/fabricmc/api/ModInitializer.java
+package net.fabricmc.api;
+public interface ModInitializer { void onInitialize(); }
+//// FILE: stubs/net/fabricmc/fabric/api/command/v2/CommandRegistrationCallback.java
+package net.fabricmc.fabric.api.command.v2;
+import com.mojang.brigadier.CommandDispatcher;
+import net.fabricmc.fabric.api.event.Event;
+import net.minecraft.server.command.ServerCommandSource;
+public interface CommandRegistrationCallback {
+    Event<CommandRegistrationCallback> EVENT = new Event<>();
+    void register(CommandDispatcher<ServerCommandSource> dispatcher, Object registryAccess, Object environment);
+}
+//// FILE: stubs/net/fabricmc/fabric/api/entity/event/v1/ServerLivingEntityEvents.java
+package net.fabricmc.fabric.api.entity.event.v1;
+import net.fabricmc.fabric.api.event.Event;
+import net.minecraft.entity.LivingEntity;
+import net.minecraft.entity.damage.DamageSource;
+public final class ServerLivingEntityEvents {
+    public interface AllowDamage { boolean allowDamage(LivingEntity e, DamageSource s, float amount); }
+    public static final Event<AllowDamage> ALLOW_DAMAGE = new Event<>();
+}
+//// FILE: stubs/net/fabricmc/fabric/api/event/Event.java
+package net.fabricmc.fabric.api.event;
+import java.util.*;
+public class Event<T> { public final List<T> handlers = new ArrayList<>(); public void register(T t) { handlers.add(t); } }
+//// FILE: stubs/net/fabricmc/fabric/api/event/lifecycle/v1/ServerLifecycleEvents.java
+package net.fabricmc.fabric.api.event.lifecycle.v1;
+import net.fabricmc.fabric.api.event.Event;
+import net.minecraft.server.MinecraftServer;
+public final class ServerLifecycleEvents {
+    public interface ServerStarted { void onServerStarted(MinecraftServer s); }
+    public interface ServerStopping { void onServerStopping(MinecraftServer s); }
+    public static final Event<ServerStarted> SERVER_STARTED = new Event<>();
+    public static final Event<ServerStopping> SERVER_STOPPING = new Event<>();
+}
+//// FILE: stubs/net/fabricmc/fabric/api/event/lifecycle/v1/ServerTickEvents.java
+package net.fabricmc.fabric.api.event.lifecycle.v1;
+import net.fabricmc.fabric.api.event.Event;
+import net.minecraft.server.MinecraftServer;
+public final class ServerTickEvents {
+    public interface EndTick { void onEndTick(MinecraftServer s); }
+    public static final Event<EndTick> END_SERVER_TICK = new Event<>();
+}
+//// FILE: stubs/net/fabricmc/fabric/api/message/v1/ServerMessageEvents.java
+package net.fabricmc.fabric.api.message.v1;
+import net.fabricmc.fabric.api.event.Event;
+import net.minecraft.server.network.ServerPlayerEntity;
+import net.minecraft.text.Text;
+public final class ServerMessageEvents {
+    public static class SignedMessage { private final String c; public SignedMessage(String c) { this.c = c; } public Text getContent() { return Text.literal(c); } }
+    public static class Params {}
+    public interface ChatMessage { void onChatMessage(SignedMessage m, ServerPlayerEntity sender, Params p); }
+    public static final Event<ChatMessage> CHAT_MESSAGE = new Event<>();
+}
+//// FILE: stubs/net/fabricmc/loader/api/FabricLoader.java
+package net.fabricmc.loader.api;
+import java.nio.file.Path;
+public class FabricLoader { public static Path configDir = Path.of("."); public static FabricLoader getInstance() { return new FabricLoader(); } public Path getConfigDir() { return configDir; } }
+//// FILE: stubs/net/minecraft/client/MinecraftClient.java
+package net.minecraft.client;
+import net.minecraft.client.gui.screen.Screen;
+public class MinecraftClient { public Screen current; public void setScreen(Screen s) { current = s; } }
+//// FILE: stubs/net/minecraft/client/font/TextRenderer.java
+package net.minecraft.client.font;
+public class TextRenderer {}
+//// FILE: stubs/net/minecraft/client/gui/DrawContext.java
+package net.minecraft.client.gui;
+import net.minecraft.client.font.TextRenderer;
+import net.minecraft.text.Text;
+import java.util.*;
+public class DrawContext { public final List<String> drawn = new ArrayList<>();
+    public void drawCenteredTextWithShadow(TextRenderer r, Text t, int x, int y, int c) { drawn.add(t.getString()); }
+    public void drawTextWithShadow(TextRenderer r, Text t, int x, int y, int c) { drawn.add(t.getString()); } }
+//// FILE: stubs/net/minecraft/client/gui/screen/Screen.java
+package net.minecraft.client.gui.screen;
+import net.minecraft.client.MinecraftClient;
+import net.minecraft.client.font.TextRenderer;
+import net.minecraft.client.gui.DrawContext;
+import net.minecraft.text.Text;
+import java.util.*;
+public class Screen {
+    public MinecraftClient client; public TextRenderer textRenderer; public int width = 400, height = 300; protected Text title; public final List<Object> children = new ArrayList<>();
+    protected Screen(Text title) { this.title = title; }
+    protected void init() {}
+    public void initForTest() { init(); }
+    public void render(DrawContext c, int mx, int my, float d) {}
+    protected <T> T addDrawableChild(T w) { children.add(w); return w; }
+    public void close() { if (client != null) client.setScreen(null); }
+}
+//// FILE: stubs/net/minecraft/client/gui/widget/ButtonWidget.java
+package net.minecraft.client.gui.widget;
+import net.minecraft.text.Text;
+public class ButtonWidget {
+    public interface PressAction { void onPress(ButtonWidget b); }
+    public Text message; final PressAction action;
+    ButtonWidget(Text m, PressAction a) { message = m; action = a; }
+    public void setMessage(Text t) { message = t; }
+    public void press() { action.onPress(this); }
+    public static Builder builder(Text m, PressAction a) { return new Builder(m, a); }
+    public static final class Builder { final Text m; final PressAction a; Builder(Text m, PressAction a) { this.m = m; this.a = a; }
+        public Builder dimensions(int x, int y, int w, int h) { return this; } public ButtonWidget build() { return new ButtonWidget(m, a); } }
+}
+//// FILE: stubs/net/minecraft/client/gui/widget/TextFieldWidget.java
+package net.minecraft.client.gui.widget;
+import net.minecraft.client.font.TextRenderer;
+import net.minecraft.text.OrderedText;
+import net.minecraft.text.Text;
+import java.util.function.*;
+public class TextFieldWidget {
+    public final Text hint; String text = ""; Consumer<String> listener = s -> {}; BiFunction<String, Integer, OrderedText> renderer = (s, i) -> OrderedText.styledForwardsVisitedString(s, null);
+    public TextFieldWidget(TextRenderer r, int x, int y, int w, int h, Text hint) { this.hint = hint; }
+    public void setMaxLength(int n) {}
+    public void setText(String s) { text = s; listener.accept(s); }
+    public String getText() { return text; }
+    public void setChangedListener(Consumer<String> l) { listener = l; }
+    public void setRenderTextProvider(BiFunction<String, Integer, OrderedText> p) { renderer = p; }
+    public String renderedText() { return ((OrderedText) renderer.apply(text, 0)).s; }
+}
+//// FILE: stubs/net/minecraft/entity/Entity.java
+package net.minecraft.entity;
+import net.minecraft.text.Text;
+import net.minecraft.server.world.ServerWorld;
+import java.util.UUID;
+public class Entity {
+    public double x, y, z; public UUID uuid = UUID.randomUUID(); public String name = "Entity"; public ServerWorld world = new ServerWorld();
+    public double getX() { return x; } public double getY() { return y; } public double getZ() { return z; }
+    public UUID getUuid() { return uuid; } public String getUuidAsString() { return uuid.toString(); }
+    public Text getName() { return Text.literal(name); }
+}
+//// FILE: stubs/net/minecraft/entity/LivingEntity.java
+package net.minecraft.entity;
+public class LivingEntity extends Entity { public float health = 20f; public float getHealth() { return health; } }
+//// FILE: stubs/net/minecraft/entity/damage/DamageSource.java
+package net.minecraft.entity.damage;
+import net.minecraft.entity.Entity;
+public class DamageSource { private final Entity a; public DamageSource(Entity a) { this.a = a; } public Entity getAttacker() { return a; } }
+//// FILE: stubs/net/minecraft/registry/RegistryKey.java
+package net.minecraft.registry;
+public class RegistryKey { private final String id; public RegistryKey(String id) { this.id = id; } public Object getValue() { return id; } }
+//// FILE: stubs/net/minecraft/server/MinecraftServer.java
+package net.minecraft.server;
+import net.minecraft.server.world.ServerWorld;
+import net.minecraft.util.WorldSavePath;
+import java.nio.file.Path;
+import java.util.*;
+public class MinecraftServer {
+    public static MinecraftServer current;
+    public MinecraftServer() { current = this; }
+    public final PlayerManager pm = new PlayerManager(); public final ServerWorld overworld = new ServerWorld(); public int ticks; public Path root = Path.of(".");
+    public PlayerManager getPlayerManager() { return pm; } public ServerWorld getOverworld() { return overworld; }
+    public Path getSavePath(WorldSavePath p) { return root; } public int getTicks() { return ticks; }
+    public Iterable<ServerWorld> getWorlds() { Set<ServerWorld> s = new LinkedHashSet<>(); s.add(overworld); for (var p : pm.players) s.add(p.world); return s; }
+    public void execute(Runnable r) { r.run(); }
+}
+//// FILE: stubs/net/minecraft/server/PlayerManager.java
+package net.minecraft.server;
+import net.minecraft.server.network.ServerPlayerEntity;
+import java.util.*;
+public class PlayerManager {
+    public final List<ServerPlayerEntity> players = new ArrayList<>();
+    public ServerPlayerEntity getPlayer(String n) { for (var p : players) if (p.name.equalsIgnoreCase(n)) return p; return null; }
+    public ServerPlayerEntity getPlayer(UUID u) { for (var p : players) if (p.uuid.equals(u)) return p; return null; }
+    public List<ServerPlayerEntity> getPlayerList() { return players; }
+}
+//// FILE: stubs/net/minecraft/server/command/CommandManager.java
+package net.minecraft.server.command;
+import com.mojang.brigadier.arguments.ArgumentType;
+import com.mojang.brigadier.builder.*;
+public final class CommandManager {
+    public static LiteralArgumentBuilder<ServerCommandSource> literal(String n) { return new LiteralArgumentBuilder<>(n); }
+    public static <T> RequiredArgumentBuilder<ServerCommandSource, T> argument(String n, ArgumentType<T> t) { return new RequiredArgumentBuilder<>(n, t); }
+}
+//// FILE: stubs/net/minecraft/server/command/ServerCommandSource.java
+package net.minecraft.server.command;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.network.ServerPlayerEntity;
+import net.minecraft.text.Text;
+import java.util.*;
+import java.util.function.Supplier;
+public class ServerCommandSource {
+    public final MinecraftServer server; public final ServerPlayerEntity player; public final List<String> feedback = new ArrayList<>();
+    public ServerCommandSource(MinecraftServer s, ServerPlayerEntity p) { server = s; player = p; }
+    public ServerPlayerEntity getPlayer() { return player; } public MinecraftServer getServer() { return server; }
+    public void sendFeedback(Supplier<Text> t, boolean b) { feedback.add(t.get().getString()); }
+}
+//// FILE: stubs/net/minecraft/server/network/ServerPlayerEntity.java
+package net.minecraft.server.network;
+import net.minecraft.entity.LivingEntity;
+import net.minecraft.text.Text;
+import java.util.*;
+public class ServerPlayerEntity extends LivingEntity {
+    public final List<String> inbox = Collections.synchronizedList(new ArrayList<>());
+    public ServerPlayerEntity(String name, double x, double z) { this.name = name; this.x = x; this.z = z; }
+    public void sendMessage(Text t, boolean overlay) { inbox.add(t.getString()); }
+}
+//// FILE: stubs/net/minecraft/server/world/ServerWorld.java
+package net.minecraft.server.world;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.network.ServerPlayerEntity;
+import java.util.*;
+public class ServerWorld extends net.minecraft.world.World {
+    public List<ServerPlayerEntity> getPlayers() { List<ServerPlayerEntity> l = new ArrayList<>(); if (MinecraftServer.current != null) for (var p : MinecraftServer.current.pm.players) if (p.world == this) l.add(p); return l; }
+}
+//// FILE: stubs/net/minecraft/text/OrderedText.java
+package net.minecraft.text;
+public class OrderedText { public final String s; OrderedText(String s) { this.s = s; } public static OrderedText styledForwardsVisitedString(String s, Style st) { return new OrderedText(s); } }
+//// FILE: stubs/net/minecraft/text/Style.java
+package net.minecraft.text;
+public final class Style { public static final Style EMPTY = new Style(); }
+//// FILE: stubs/net/minecraft/text/Text.java
+package net.minecraft.text;
+public class Text { private final String s; protected Text(String s) { this.s = s; } public static Text literal(String s) { return new Text(s); } public String getString() { return s; } }
+//// FILE: stubs/net/minecraft/util/WorldSavePath.java
+package net.minecraft.util;
+public final class WorldSavePath { public static final WorldSavePath ROOT = new WorldSavePath(); }
+//// FILE: stubs/net/minecraft/util/math/Vec3d.java
+package net.minecraft.util.math;
+public class Vec3d { public final double x, y, z; public Vec3d(double x, double y, double z) { this.x = x; this.y = y; this.z = z; } }
+//// FILE: stubs/net/minecraft/world/World.java
+package net.minecraft.world;
+import net.minecraft.registry.RegistryKey;
+public class World { public String dim = "minecraft:overworld"; public long time = 1000; public RegistryKey getRegistryKey() { return new RegistryKey(dim); } public long getTimeOfDay() { return time; } }
+//// FILE: stubs/org/slf4j/Logger.java
+package org.slf4j;
+public interface Logger { void info(String m, Object... a); void warn(String m, Object... a); void error(String m, Throwable t); }
+//// FILE: stubs/org/slf4j/LoggerFactory.java
+package org.slf4j;
+import java.util.*;
+public final class LoggerFactory {
+    public static final List<String> CAPTURED = Collections.synchronizedList(new ArrayList<>());
+    public static Logger getLogger(String n) {
+        return new Logger() {
+            String f(String m, Object[] a) { StringBuilder sb = new StringBuilder(); int i = 0, k = 0;
+                while (i < m.length()) { int j = m.indexOf("{}", i); if (j < 0 || a == null || k >= a.length) { sb.append(m.substring(i)); break; } sb.append(m, i, j).append(a[k++]); i = j + 2; }
+                return sb.toString(); }
+            public void info(String m, Object... a) { CAPTURED.add("INFO " + f(m, a)); }
+            public void warn(String m, Object... a) { CAPTURED.add("WARN " + f(m, a)); }
+            public void error(String m, Throwable t) { CAPTURED.add("ERROR " + m + " " + t); }
+        };
+    }
+}
+//// FILE: fakes/dev/unstablekingdoms/bots/Bots.java
+package dev.unstablekingdoms.bots;
+import fakes.World;
+public final class Bots {
+    public static boolean isOurs(String n) { return !World.notOurs.contains(n); }
+    public static void follow(String bot, String player) { World.calls.add("uk.follow " + bot + "->" + player); }
+    public static void attack(String bot, String target) { World.calls.add("uk.attack " + bot + "->" + target); }
+}
+//// FILE: fakes/dev/unstablekingdoms/bots/VexBotBridge.java
+package dev.unstablekingdoms.bots;
+import fakes.World;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.network.ServerPlayerEntity;
+import net.minecraft.util.math.Vec3d;
+public final class VexBotBridge {
+    public static boolean walkTo(String bot, Vec3d v, String tag) {
+        World.calls.add("uk.walkTo " + bot + " " + Math.round(v.x) + "," + Math.round(v.z) + " tag=" + tag);
+        if (!World.walkOk) return false;
+        ServerPlayerEntity b = World.bots.get(bot);
+        if (b == null) return false;
+        if (World.instantArrival) { b.x = v.x; b.z = v.z; World.walking.remove(bot); } else World.walking.add(bot);
+        return true;
+    }
+    public static boolean walking(String bot) { return World.walking.contains(bot); }
+    public static void stopWalking(String bot) { World.walking.remove(bot); World.calls.add("uk.stopWalking " + bot); }
+    public static ServerPlayerEntity bot(MinecraftServer s, String n) { return World.bots.get(n); }
+}
+//// FILE: fakes/dev/unstablekingdoms/game/Places.java
+package dev.unstablekingdoms.game;
+public final class Places {
+    public static final class Pos { public double x, y, z; Pos(double x, double z) { this.x = x; this.z = z; } }
+    public static final class Place { public String name; public Pos pos; Place(String n, double x, double z) { name = n; pos = new Pos(x, z); } }
+    public static Place byName(String n) { return switch (n.toLowerCase()) { case "sandercrest" -> new Place("Sandercrest", 400, -250); case "north council" -> new Place("North Council", -120, 900); default -> null; }; }
+    public static String nearestName(double x, double z) { return "Sandercrest"; }
+}
+//// FILE: fakes/dev/unstablekingdoms/game/RoyalArmy.java
+package dev.unstablekingdoms.game;
+import fakes.World;
+public final class RoyalArmy {
+    public static String[] ORDERS = {"follow", "hold", "charge"}; public static String[] CATS = {"infantry", "archers"}; public static Object[] RECRUITERS = new Object[2];
+    public static boolean ours(String n) { return World.royal.contains(n); }
+}
+//// FILE: fakes/fakes/World.java
+package fakes;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.network.ServerPlayerEntity;
+import java.util.*;
+/** Shared fake world state used by the fake VexBot / Unstable Kingdoms classes (mirrors verified/noted signatures only). */
+public final class World {
+    public static MinecraftServer server;
+    public static final Map<String, ServerPlayerEntity> bots = new LinkedHashMap<>();
+    public static final Set<String> notOurs = new HashSet<>(), royal = new HashSet<>(), walking = new HashSet<>();
+    public static final List<String> calls = Collections.synchronizedList(new ArrayList<>());
+    public static boolean instantArrival = false, followOk = true, walkOk = true;
+    public static final Map<String, List<String>> kitItems = new LinkedHashMap<>();
+    public static final Map<String, String> givenKit = new HashMap<>();
+    public static Object deathListener;
+    public static void reset(MinecraftServer s) { server = s; bots.clear(); notOurs.clear(); royal.clear(); walking.clear(); calls.clear(); instantArrival = false; followOk = true; walkOk = true; kitItems.clear(); givenKit.clear(); deathListener = null; }
+    public static ServerPlayerEntity addBot(String n, double x, double z) { ServerPlayerEntity b = new ServerPlayerEntity(n, x, z); bots.put(n, b); server.pm.players.add(b); return b; }
+    public static void removeBot(String n) { ServerPlayerEntity b = bots.remove(n); if (b != null) server.pm.players.remove(b); }
+}
+//// FILE: fakes/vexbot/api/VexBotApi.java
+package vexbot.api;
+import fakes.World;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.network.ServerPlayerEntity;
+import net.minecraft.util.math.Vec3d;
+import java.util.*;
+public final class VexBotApi {
+    public static List listBots() { return new ArrayList<>(World.bots.keySet()); }
+    public static ServerPlayerEntity resolveBot(MinecraftServer s, String n) { return World.bots.get(n); }
+    public static boolean isBot(MinecraftServer s, String n) { return World.bots.containsKey(n); }
+    public static boolean hunt(String a, String b) { World.calls.add("vex.hunt " + a + "->" + b); return true; }
+    public static void lookAt(String a, String b) { World.calls.add("vex.lookAt " + a + "->" + b); }
+    public static void clearLookAt(String a) { World.calls.add("vex.clearLookAt " + a); }
+    public static boolean spawnBot(MinecraftServer s, String n, Vec3d v, float f, String k) { return false; }
+}
+//// FILE: fakes/vexbot/api/VexBotEvents.java
+package vexbot.api;
+import fakes.World;
+import net.minecraft.server.network.ServerPlayerEntity;
+public final class VexBotEvents {
+    public interface PlayerDeathListener { void onDeath(ServerPlayerEntity victim, ServerPlayerEntity killer); }
+    public static void registerDeathListener(PlayerDeathListener l) { World.deathListener = l; }
+}
+//// FILE: fakes/vexbot/kit/KitManager.java
+package vexbot.kit;
+import fakes.World;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.network.ServerPlayerEntity;
+import java.util.*;
+public final class KitManager {
+    public static List list(MinecraftServer s) { return new ArrayList<>(World.kitItems.keySet()); }
+    public static boolean exists(MinecraftServer s, String n) { return World.kitItems.containsKey(n); }
+    public static Object[] load(MinecraftServer s, String n) { List<String> l = World.kitItems.get(n); return l == null ? new Object[0] : l.toArray(); }
+    public static boolean give(MinecraftServer s, ServerPlayerEntity p, String n) { if (!World.kitItems.containsKey(n)) return false; World.givenKit.put(p.name, n); World.calls.add("kit.give " + p.name + "<-" + n); return true; }
+}
