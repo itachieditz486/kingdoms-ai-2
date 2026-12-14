@@ -1,0 +1,208 @@
+name: Build Kingdoms AI Bridge
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 21 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      # Takes the mutually compatible Loom / Gradle / Yarn / Loader / Fabric API set from Fabric's OFFICIAL example mod
+      # for this Minecraft version, verifies every value against the official metadata, and falls back to the pins in
+      # gradle.properties only if the template is unreachable. Nothing is guessed. Fails with a precise message otherwise.
+      - name: Resolve and verify dependency versions (official sources)
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 scripts/resolve-versions.py 2>&1 | tee versions-log.txt
+
+      - name: Read resolved Gradle version
+        id: gv
+        shell: bash
+        run: echo "v=$(grep '^gradle_version=' gradle.properties | cut -d= -f2)" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Gradle (resolved version)
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: ${{ steps.gv.outputs.v }}
+
+      - name: Show toolchain
+        shell: bash
+        run: |
+          java -version
+          gradle --version
+
+      # Informational: compiles the sources against stand-ins and runs the logic tests. A failure here never blocks the JAR.
+      - name: Logic tests (informational)
+        continue-on-error: true
+        shell: bash
+        run: sh test-harness/run.sh 2>&1 | tee test-report.txt
+
+      - name: Build with Gradle
+        id: build
+        continue-on-error: true
+        shell: bash
+        run: gradle build --stacktrace --console=plain 2>&1 | tee build-log.txt
+
+      # The in-game config screen (Mod Menu) is the part most likely to hit a Yarn-name mismatch. If the full build failed and the
+      # screen was enabled, rebuild WITHOUT it so a working JAR still comes out; both logs are kept so the screen can be fixed.
+      - name: Retry without the config screen (only if the full build failed)
+        id: retry
+        if: steps.build.outcome == 'failure'
+        continue-on-error: true
+        shell: bash
+        run: |
+          if ! grep -q '^modmenu_version=.\+' gradle.properties; then echo "Config screen was not enabled; nothing to retry."; exit 1; fi
+          cp build-log.txt build-log-full.txt
+          gradle clean build -PskipConfigScreen=true --stacktrace --console=plain 2>&1 | tee build-log.txt
+          echo "RETRIED_WITHOUT_SCREEN=true" >> "$GITHUB_ENV"
+
+      - name: Require a successful build
+        if: steps.build.outcome == 'failure' && steps.retry.outcome != 'success'
+        shell: bash
+        run: |
+          echo "Both the full build and the build without the config screen failed. See build-log.txt (and build-log-full.txt)."
+          exit 1
+
+      - name: Verify the built JAR is a real remapped Fabric mod
+        if: steps.build.outcome == 'success' || steps.retry.outcome == 'success'
+        shell: bash
+        run: |
+          JAR=$(ls build/libs/*.jar | grep -v -e '-sources.jar' -e '-dev.jar' | head -n 1)
+          test -n "$JAR" || { echo "No mod JAR found in build/libs"; exit 1; }
+          unzip -l "$JAR" | tee jar-contents.txt
+          unzip -p "$JAR" fabric.mod.json > fabric.mod.json.out
+          if grep -q '\${' fabric.mod.json.out; then echo "Unexpanded placeholders in fabric.mod.json"; exit 1; fi
+          grep -q 'dev/kingdomsai/bridge/KingdomsAiBridge.class' jar-contents.txt || { echo "Main class missing from JAR"; exit 1; }
+          unzip -p "$JAR" dev/kingdomsai/bridge/integration/McCompat.class > McCompat.class.bin
+          grep -qa 'class_' McCompat.class.bin || { echo "Classes are not remapped to intermediary names"; exit 1; }
+          # ---- the config screen must really be IN the JAR and registered; otherwise this run is marked failed ----
+          SCREEN=yes
+          grep -q 'dev/kingdomsai/bridge/client/KaiConfigScreen.class' jar-contents.txt || { echo "MISSING: KaiConfigScreen.class"; SCREEN=no; }
+          grep -q 'dev/kingdomsai/bridge/client/KaiModMenu.class' jar-contents.txt || { echo "MISSING: KaiModMenu.class"; SCREEN=no; }
+          grep -q 'dev/kingdomsai/bridge/config/ConfigEditor.class' jar-contents.txt || { echo "MISSING: ConfigEditor.class"; SCREEN=no; }
+          python3 - <<'PY' || SCREEN=no
+          import json, sys
+          d = json.load(open('fabric.mod.json.out'))
+          ok = 'dev.kingdomsai.bridge.client.KaiModMenu' in d.get('entrypoints', {}).get('modmenu', [])
+          print('fabric.mod.json modmenu entrypoint registered:', ok)
+          sys.exit(0 if ok else 1)
+          PY
+          if unzip -p "$JAR" dev/kingdomsai/bridge/client/KaiModMenu.class > KaiModMenu.class.bin 2>/dev/null; then
+            grep -qa 'com/terraformersmc/modmenu/api/ModMenuApi' KaiModMenu.class.bin || { echo "KaiModMenu does not implement ModMenuApi"; SCREEN=no; }
+          fi
+          # the compile-time API stand-in must never ship (the real Mod Menu provides these classes)
+          if grep -q 'com/terraformersmc/' jar-contents.txt; then echo "Mod Menu API stand-in leaked into the JAR"; exit 1; fi
+          echo "SCREEN=$SCREEN" >> "$GITHUB_ENV"
+          {
+            echo "### Build succeeded"
+            echo "- JAR: \`$(basename "$JAR")\` ($(stat -c%s "$JAR") bytes)"
+            echo "- SHA-256: \`$(sha256sum "$JAR" | cut -d' ' -f1)\`"
+            echo "- fabric.mod.json: \`$(python3 -c "import json;d=json.load(open('fabric.mod.json.out'));print(d['id'],d['version'],d['depends'])")\`"
+            if [ "$SCREEN" = "yes" ]; then echo "- In-game config screen: **PRESENT in the JAR** (screen classes + registered \`modmenu\` entrypoint verified; compiled, NOT yet seen in game)"; else echo "- In-game config screen: **MISSING from this JAR - this run is marked FAILED on purpose**"; fi
+            if [ "${RETRIED_WITHOUT_SCREEN:-}" = "true" ]; then
+              echo "- WARNING: the full build failed, so this JAR was rebuilt WITHOUT the config screen. First errors of the full build (send these to get it fixed):"
+              echo '```'
+              grep -n -E "error:|cannot find symbol|FAILED|What went wrong" build-log-full.txt | head -n 30 || true
+              echo '```'
+            fi
+            echo "- Logic tests: $(tail -n 1 test-report.txt 2>/dev/null || echo 'not available')"
+            echo "- NOT yet verified: behaviour inside Minecraft with Unstable Kingdoms and VexBot."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload compiled mod JAR (config screen verified inside)
+        if: env.SCREEN == 'yes'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Kingdoms-AI-Bridge-jar
+          path: |
+            build/libs/*.jar
+            !build/libs/*-sources.jar
+            !build/libs/*-dev.jar
+          if-no-files-found: error
+
+      - name: Upload JAR WITHOUT config screen (only so you are not left empty-handed)
+        if: env.SCREEN == 'no'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Kingdoms-AI-Bridge-jar-WITHOUT-config-screen
+          path: |
+            build/libs/*.jar
+            !build/libs/*-sources.jar
+            !build/libs/*-dev.jar
+          if-no-files-found: error
+
+      - name: Fail the run if the config screen is missing
+        if: env.SCREEN == 'no'
+        shell: bash
+        run: |
+          {
+            echo "### The JAR was built but the in-game config screen is MISSING - run marked failed"
+            echo "Reason (first errors of the full build, if it failed to compile):"
+            echo '```'
+            grep -n -E "error:|cannot find symbol|What went wrong" build-log-full.txt 2>/dev/null | head -n 40 || true
+            echo '```'
+            echo "Send this box (or the build-logs-and-reports artifact) to get it fixed. Do NOT use the WITHOUT-config-screen JAR if you need the screen."
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "Config screen missing from the JAR."
+          exit 1
+
+      - name: Summarise failure
+        if: failure()
+        shell: bash
+        run: |
+          {
+            echo "### Build failed - key lines (copy this to get it fixed)"
+            echo '```'
+            for f in versions-log.txt build-log-full.txt build-log.txt; do
+              grep -n -E "error:|FAIL|FAILED|What went wrong|Could not|cannot find symbol|BUILD FAILED|Version resolution" "$f" 2>/dev/null | head -n 60 || true
+            done
+            echo '```'
+            echo "Full logs are in the artifact **build-logs-and-reports**."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload build logs and Gradle reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs-and-reports
+          path: |
+            versions-log.txt
+            build-log.txt
+            build-log-full.txt
+            test-report.txt
+            jar-contents.txt
+            build/reports/
+            build/test-results/
+            hs_err_pid*.log
+          if-no-files-found: ignore
+
+      - name: Upload the exact build configuration that was used
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: resolved-build-config
+          path: |
+            gradle.properties
+            build.gradle
+            gradle/wrapper/gradle-wrapper.properties
+          if-no-files-found: ignore
